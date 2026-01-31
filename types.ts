@@ -3,13 +3,15 @@ export type ViewMode = 'DEFAULT' | 'HEATMAP' | 'MINOTAUR_VIEW';
 
 export interface LeaderboardEntry {
   // Supabase fields (primary)
-  id?: number;
+  id?: number | string;
   wallet_address?: string;
   score?: number;
   level_reached?: number;
   time_survived?: number;
   created_at?: string;
+  updated_at?: string;
   rank?: number;
+  strategy_name?: string; // For moltbot mode - which strategy was used
   
   // Legacy localStorage fields (backwards compatibility)
   name?: string;
