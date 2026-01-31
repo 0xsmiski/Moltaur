@@ -27,3 +27,5 @@ dist-ssr
 
 # Moltbot AI Configuration (contains hidden AI prompts)
 lib/moltbot-config.ts
+
+netlify.toml

@@ -7,9 +7,9 @@
   # Directory to publish (Vite outputs to 'dist' by default)
   publish = "dist"
   
-  # Node version
+  # Node version (20+ required for @solana, @supabase, and other dependencies)
   [build.environment]
-    NODE_VERSION = "18"
+    NODE_VERSION = "20"
 
 # SPA redirect - all routes should serve index.html
 [[redirects]]
