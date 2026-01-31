@@ -24,8 +24,3 @@ dist-ssr
 *.sw?
 .env
 .env.local
-
-# Moltbot AI Configuration (contains hidden AI prompts)
-lib/moltbot-config.ts
-
-netlify.toml
