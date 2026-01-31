@@ -35,31 +35,78 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
 // Leaderboard API functions
 export const leaderboardAPI = {
   /**
-   * Submit a new score to the leaderboard
+   * Submit a score to the leaderboard (high score system)
+   * - If wallet doesn't exist: INSERT new entry
+   * - If wallet exists and score > existing high score: UPDATE entry
+   * - If wallet exists and score <= existing high score: Do nothing (ignore)
    */
   async submitScore(
     walletAddress: string,
     score: number,
     levelReached: number,
     timeSurvived: number
-  ): Promise<{ success: boolean; error?: string }> {
+  ): Promise<{ success: boolean; isNewHighScore: boolean; error?: string }> {
     try {
-      const { error } = await supabase.from('leaderboard').insert({
-        wallet_address: walletAddress,
-        score: score,
-        level_reached: levelReached,
-        time_survived: timeSurvived,
-      });
+      // First, check if this wallet already has an entry
+      const { data: existingEntry, error: fetchError } = await supabase
+        .from('leaderboard')
+        .select('id, score, level_reached, time_survived')
+        .eq('wallet_address', walletAddress)
+        .single();
 
-      if (error) {
-        console.error('Error submitting score:', error);
-        return { success: false, error: error.message };
+      if (fetchError && fetchError.code !== 'PGRST116') {
+        // PGRST116 = "no rows returned" which is expected for new players
+        console.error('Error checking existing score:', fetchError);
+        return { success: false, isNewHighScore: false, error: fetchError.message };
       }
 
-      return { success: true };
+      // Case 1: No existing entry - INSERT new entry
+      if (!existingEntry) {
+        const { error: insertError } = await supabase.from('leaderboard').insert({
+          wallet_address: walletAddress,
+          score: score,
+          level_reached: levelReached,
+          time_survived: timeSurvived,
+        });
+
+        if (insertError) {
+          console.error('Error inserting new score:', insertError);
+          return { success: false, isNewHighScore: false, error: insertError.message };
+        }
+
+        console.log('✅ New player entry created with score:', score);
+        return { success: true, isNewHighScore: true };
+      }
+
+      // Case 2: Existing entry - check if current score beats high score
+      if (score > existingEntry.score) {
+        // Current score is higher - UPDATE the entry
+        const { error: updateError } = await supabase
+          .from('leaderboard')
+          .update({
+            score: score,
+            level_reached: levelReached,
+            time_survived: timeSurvived,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', existingEntry.id);
+
+        if (updateError) {
+          console.error('Error updating high score:', updateError);
+          return { success: false, isNewHighScore: false, error: updateError.message };
+        }
+
+        console.log('✅ New high score! Updated from', existingEntry.score, 'to', score);
+        return { success: true, isNewHighScore: true };
+      }
+
+      // Case 3: Current score <= existing high score - do nothing
+      console.log('ℹ️ Score', score, 'does not beat high score', existingEntry.score, '- not updating');
+      return { success: true, isNewHighScore: false };
+
     } catch (err) {
       console.error('Error submitting score:', err);
-      return { success: false, error: 'Failed to submit score' };
+      return { success: false, isNewHighScore: false, error: 'Failed to submit score' };
     }
   },
 

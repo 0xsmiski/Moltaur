@@ -108,6 +108,7 @@ export default function App() {
   // Leaderboard
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [loadingLeaderboard, setLoadingLeaderboard] = useState(false);
+  const [isNewHighScore, setIsNewHighScore] = useState(false);
   
   // Level transition animation
   const [isLevelTransition, setIsLevelTransition] = useState(false);
@@ -293,9 +294,8 @@ export default function App() {
     const startPos = initialMaze.getWorldPosition(1, 1);
     playerPosRef.current.set(startPos.x, 1, startPos.z);
     
-    // Spawn Minotaur far away
-    const mPos = initialMaze.getWorldPosition(INITIAL_MAZE_SIZE-2, INITIAL_MAZE_SIZE-2);
-    minotaurPosRef.current.set(mPos.x, 1, mPos.z);
+    // Spawn Minotaur far away (using safe spawn logic)
+    spawnMinotaur(initialMaze, startPos);
 
     spawnGold(initialMaze);
     spawnTraps(initialMaze, 1);
@@ -388,6 +388,76 @@ export default function App() {
     }
     
     setGoldPosition({ x: pos.x, y: 1, z: pos.z });
+  };
+
+  /**
+   * Spawn Minotaur at a valid position far from player
+   * Uses same logic as trap spawning to ensure it's not in a wall
+   */
+  const spawnMinotaur = (currentMaze: MazeManager, playerStart: { x: number; z: number }) => {
+    const MIN_PLAYER_DISTANCE = 15; // Minimum 15 units from player at spawn
+    const PREFERRED_PLAYER_DISTANCE = 25; // Preferred distance for fair gameplay
+    
+    let attempts = 0;
+    let bestPosition = { x: 0, y: 1, z: 0 };
+    let bestDistance = 0;
+    
+    // Try to find the best spawn position (farthest from player, not in wall)
+    while (attempts < 100) {
+      const cell = currentMaze.getEmptyCell();
+      const pos = currentMaze.getWorldPosition(cell.x, cell.y);
+      
+      // Verify it's not in a wall (double-check)
+      if (currentMaze.isWallAt(cell.x, cell.y)) {
+        attempts++;
+        continue;
+      }
+      
+      // Calculate distance from player
+      const dx = pos.x - playerStart.x;
+      const dz = pos.z - playerStart.z;
+      const dist = Math.sqrt(dx * dx + dz * dz);
+      
+      // Track the best (farthest) valid position
+      if (dist > bestDistance && dist >= MIN_PLAYER_DISTANCE) {
+        bestDistance = dist;
+        bestPosition = { x: pos.x, y: 1, z: pos.z };
+        
+        // If we found a position at preferred distance, use it
+        if (dist >= PREFERRED_PLAYER_DISTANCE) {
+          break;
+        }
+      }
+      
+      attempts++;
+    }
+    
+    // If no valid position found, try corners of the maze (fallback)
+    if (bestDistance < MIN_PLAYER_DISTANCE) {
+      const cornerCells = [
+        { x: currentMaze.width - 2, y: currentMaze.height - 2 },
+        { x: 1, y: currentMaze.height - 2 },
+        { x: currentMaze.width - 2, y: 1 },
+      ];
+      
+      for (const corner of cornerCells) {
+        if (!currentMaze.isWallAt(corner.x, corner.y)) {
+          const pos = currentMaze.getWorldPosition(corner.x, corner.y);
+          const dx = pos.x - playerStart.x;
+          const dz = pos.z - playerStart.z;
+          const dist = Math.sqrt(dx * dx + dz * dz);
+          
+          if (dist > bestDistance) {
+            bestDistance = dist;
+            bestPosition = { x: pos.x, y: 1, z: pos.z };
+          }
+        }
+      }
+    }
+    
+    // Set Minotaur position
+    minotaurPosRef.current.set(bestPosition.x, bestPosition.y, bestPosition.z);
+    console.log('🐂 Minotaur spawned at:', bestPosition, 'Distance from player:', bestDistance.toFixed(1));
   };
 
   const spawnTraps = (currentMaze: MazeManager, lvl: number) => {
@@ -616,14 +686,13 @@ export default function App() {
        const newMaze = new MazeManager(newMazeSize, newMazeSize);
        setMaze(newMaze);
        
-       // Reset player position to start area of new maze
-       const playerStart = newMaze.getWorldPosition(1, 1);
-       playerPosRef.current.set(playerStart.x, 1, playerStart.z);
-       setPlayerPosState({ x: playerStart.x, y: 1, z: playerStart.z });
+      // Reset player position to start area of new maze
+      const playerStart = newMaze.getWorldPosition(1, 1);
+      playerPosRef.current.set(playerStart.x, 1, playerStart.z);
+      setPlayerPosState({ x: playerStart.x, y: 1, z: playerStart.z });
        
-       // Respawn Minotaur far away in new maze
-       const minoStart = newMaze.getWorldPosition(newMazeSize - 2, newMazeSize - 2);
-       minotaurPosRef.current.set(minoStart.x, 1, minoStart.z);
+       // Respawn Minotaur far away in new maze (using safe spawn logic)
+       spawnMinotaur(newMaze, playerStart);
        
        // Spawn traps and gold in new maze
        spawnTraps(newMaze, nextLevel); 
@@ -666,28 +735,38 @@ export default function App() {
 
   const endGame = async () => {
     setGameState('GAME_OVER');
+    setIsNewHighScore(false); // Reset high score flag
     const finalTime = (Date.now() - startTime) / 1000;
     
-    // Save Score to Supabase (ONLY - no localStorage)
+    // Save Score to Supabase (high score system - only updates if new high score)
     const walletAddress = account?.address || 'Unknown';
     
     if (walletAddress !== 'Unknown') {
       try {
         // Submit to Supabase (score = goldTotal, where each gold = 1 point)
-        await leaderboardAPI.submitScore(
+        // Only updates DB if this score beats the player's existing high score
+        const result = await leaderboardAPI.submitScore(
           walletAddress,
           goldTotal,  // Score: each gold collected = 1 point
           level,
           finalTime
         );
         
-        // Reload leaderboard to show updated rankings
-        await loadLeaderboard();
-        console.log('✅ Score saved to Supabase successfully');
+        if (result.success) {
+          if (result.isNewHighScore) {
+            setIsNewHighScore(true);
+            console.log('🏆 NEW HIGH SCORE! Score saved to Supabase');
+          } else {
+            console.log('ℹ️ Score submitted but did not beat high score');
+          }
+          // Reload leaderboard to show updated rankings
+          await loadLeaderboard();
+        } else {
+          console.error('❌ Failed to submit score:', result.error);
+        }
       } catch (error) {
         console.error('❌ Failed to submit score to Supabase:', error);
         console.error('Score was NOT saved. Check Supabase configuration.');
-        // No localStorage fallback - Supabase only!
       }
     } else {
       console.warn('⚠️ No wallet connected - score not saved');
@@ -987,10 +1066,22 @@ export default function App() {
       {gameState === 'GAME_OVER' && (
         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center backdrop-blur-sm"
              style={{ background: 'linear-gradient(135deg, rgba(26, 15, 10, 0.95) 0%, rgba(45, 24, 16, 0.95) 50%, rgba(26, 15, 10, 0.95) 100%)' }}>
-            <div className="medieval-title text-7xl font-black text-red-600 mb-8" 
+            <div className="medieval-title text-7xl font-black text-red-600 mb-4" 
                  style={{ textShadow: '0 0 30px rgba(220, 38, 38, 0.8), 4px 4px 8px rgba(0,0,0,0.9)' }}>
               ☠ THOU HAST FALLEN ☠
             </div>
+            
+            {/* New High Score Banner */}
+            {isNewHighScore && (
+              <div className="mb-6 px-8 py-3 bg-gradient-to-r from-yellow-900/80 via-yellow-600/80 to-yellow-900/80 border-2 border-yellow-500 rounded-lg animate-pulse"
+                   style={{ boxShadow: '0 0 30px rgba(234, 179, 8, 0.6)' }}>
+                <div className="medieval-title text-2xl font-black text-yellow-300 text-center"
+                     style={{ textShadow: '0 0 15px rgba(234, 179, 8, 0.8)' }}>
+                  🏆 NEW HIGH SCORE! 🏆
+                </div>
+              </div>
+            )}
+            
             <div className="grid grid-cols-3 gap-8 text-center mb-12 px-8">
                <div className="bg-black/40 p-6 rounded-lg border-2 border-amber-800/50">
                   <div className="text-xs text-amber-600 uppercase tracking-wider font-bold mb-2">⚡ Level Reached</div>
