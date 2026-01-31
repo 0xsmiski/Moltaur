@@ -1,0 +1,5 @@
+{
+  "name": "Moltaur: The Labyrinth",
+  "description": "A survival horror labyrinth game where you must collect gold and evade the Minotaur. Features real-time maze expansion, persistent leaderboards, and atmospheric 3D gameplay.",
+  "requestFramePermissions": []
+}
