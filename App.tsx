@@ -12,7 +12,7 @@ import * as THREE from 'three';
 import { createThirdwebClient } from "thirdweb";
 import { ConnectButton, useActiveAccount } from "thirdweb/react";
 import { createWallet } from "thirdweb/wallets";
-import { leaderboardAPI, formatWalletAddress } from './lib/supabase';
+import { leaderboardAPI, formatWalletAddress, type GameMode } from './lib/supabase';
 import { AIDecisionManager, type MinotaurDecision } from './lib/aiMinotaur';
 import { getSensingRadius, multiplierToDisplayPercent } from './lib/moltbot-config';
 import { MoltbotPlaySetup, type MoltbotStrategy } from './components/MoltbotPlaySetup';
@@ -109,6 +109,7 @@ export default function App() {
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [loadingLeaderboard, setLoadingLeaderboard] = useState(false);
   const [isNewHighScore, setIsNewHighScore] = useState(false);
+  const [leaderboardMode, setLeaderboardMode] = useState<GameMode>('player'); // Which leaderboard to display
   
   // Level transition animation
   const [isLevelTransition, setIsLevelTransition] = useState(false);
@@ -235,13 +236,14 @@ export default function App() {
     };
   }, [gameState, isMoltbotMode, overrideActive, overridesRemaining]);
 
-  const loadLeaderboard = async () => {
+  const loadLeaderboard = async (mode: GameMode = 'player') => {
     setLoadingLeaderboard(true);
+    setLeaderboardMode(mode);
     try {
-      const data = await leaderboardAPI.getTopLeaderboard(10);
+      const data = await leaderboardAPI.getTopLeaderboard(10, mode);
       setLeaderboard(data);
     } catch (error) {
-      console.error('Failed to load leaderboard from Supabase:', error);
+      console.error(`Failed to load ${mode} leaderboard from Supabase:`, error);
       // Show empty leaderboard if Supabase fails (no localStorage fallback)
       setLeaderboard([]);
     } finally {
@@ -738,29 +740,39 @@ export default function App() {
     setIsNewHighScore(false); // Reset high score flag
     const finalTime = (Date.now() - startTime) / 1000;
     
+    // Determine game mode for leaderboard
+    const gameMode: GameMode = isMoltbotMode ? 'moltbot' : 'player';
+    
     // Save Score to Supabase (high score system - only updates if new high score)
     const walletAddress = account?.address || 'Unknown';
     
     if (walletAddress !== 'Unknown') {
       try {
+        // Prepare strategy info for moltbot mode
+        const strategyInfo = isMoltbotMode && moltbotStrategy 
+          ? { name: moltbotStrategy.name, style: moltbotStrategy.movementStyle }
+          : undefined;
+        
         // Submit to Supabase (score = goldTotal, where each gold = 1 point)
         // Only updates DB if this score beats the player's existing high score
         const result = await leaderboardAPI.submitScore(
           walletAddress,
           goldTotal,  // Score: each gold collected = 1 point
           level,
-          finalTime
+          finalTime,
+          gameMode,
+          strategyInfo
         );
         
         if (result.success) {
           if (result.isNewHighScore) {
             setIsNewHighScore(true);
-            console.log('🏆 NEW HIGH SCORE! Score saved to Supabase');
+            console.log(`🏆 NEW ${gameMode.toUpperCase()} HIGH SCORE! Score saved to Supabase`);
           } else {
-            console.log('ℹ️ Score submitted but did not beat high score');
+            console.log(`ℹ️ ${gameMode} score submitted but did not beat high score`);
           }
-          // Reload leaderboard to show updated rankings
-          await loadLeaderboard();
+          // Reload leaderboard for the current game mode
+          await loadLeaderboard(gameMode);
         } else {
           console.error('❌ Failed to submit score:', result.error);
         }
@@ -1097,15 +1109,45 @@ export default function App() {
                </div>
             </div>
             
-            <div className="w-full max-w-2xl p-6 rounded-lg mb-8 max-h-72 overflow-y-auto border-4 border-amber-700"
+            <div className="w-full max-w-2xl p-6 rounded-lg mb-8 max-h-80 overflow-y-auto border-4 border-amber-700"
                  style={{ 
                    background: 'linear-gradient(135deg, #1a0f0a 0%, #2d1810 50%, #1a0f0a 100%)',
                    boxShadow: '0 0 40px rgba(217, 119, 6, 0.3), inset 0 0 20px rgba(0,0,0,0.8)'
                  }}>
                <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-900 via-amber-500 to-amber-900"></div>
-               <h3 className="medieval-title text-center text-2xl font-black text-amber-500 mb-4 pb-3 border-b-2 border-amber-800"
-                   style={{ textShadow: '0 0 10px rgba(217, 119, 6, 0.6)' }}>
-                 ⚔ HALL OF LEGENDS ⚔
+               
+               {/* Leaderboard Mode Tabs */}
+               <div className="flex justify-center gap-2 mb-4">
+                 <button
+                   onClick={() => loadLeaderboard('player')}
+                   className={`px-4 py-2 text-sm font-bold uppercase tracking-wider rounded-lg transition-all ${
+                     leaderboardMode === 'player'
+                       ? 'bg-amber-700 text-amber-100 border-2 border-amber-500'
+                       : 'bg-black/40 text-amber-600 border-2 border-amber-900 hover:border-amber-700'
+                   }`}
+                   style={{ fontFamily: 'Cinzel, serif' }}
+                 >
+                   ⚔ Players
+                 </button>
+                 <button
+                   onClick={() => loadLeaderboard('moltbot')}
+                   className={`px-4 py-2 text-sm font-bold uppercase tracking-wider rounded-lg transition-all ${
+                     leaderboardMode === 'moltbot'
+                       ? 'bg-purple-700 text-purple-100 border-2 border-purple-500'
+                       : 'bg-black/40 text-purple-600 border-2 border-purple-900 hover:border-purple-700'
+                   }`}
+                   style={{ fontFamily: 'Cinzel, serif' }}
+                 >
+                   🤖 Moltbots
+                 </button>
+               </div>
+               
+               <h3 className="medieval-title text-center text-2xl font-black mb-4 pb-3 border-b-2 border-amber-800"
+                   style={{ 
+                     textShadow: '0 0 10px rgba(217, 119, 6, 0.6)',
+                     color: leaderboardMode === 'moltbot' ? '#a855f7' : '#f59e0b'
+                   }}>
+                 {leaderboardMode === 'moltbot' ? '🤖 MOLTBOT LEGENDS 🤖' : '⚔ HALL OF LEGENDS ⚔'}
                </h3>
                {loadingLeaderboard ? (
                  <div className="text-center py-8 text-amber-400">

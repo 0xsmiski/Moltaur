@@ -32,6 +32,14 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   },
 });
 
+// Game mode type
+export type GameMode = 'player' | 'moltbot';
+
+// Get table name based on game mode
+function getTableName(mode: GameMode): string {
+  return mode === 'moltbot' ? 'moltbot_leaderboard' : 'player_leaderboard';
+}
+
 // Leaderboard API functions
 export const leaderboardAPI = {
   /**
@@ -39,17 +47,23 @@ export const leaderboardAPI = {
    * - If wallet doesn't exist: INSERT new entry
    * - If wallet exists and score > existing high score: UPDATE entry
    * - If wallet exists and score <= existing high score: Do nothing (ignore)
+   * 
+   * @param mode - 'player' for manual play, 'moltbot' for AI-controlled
    */
   async submitScore(
     walletAddress: string,
     score: number,
     levelReached: number,
-    timeSurvived: number
+    timeSurvived: number,
+    mode: GameMode = 'player',
+    strategyInfo?: { name: string; style: string }
   ): Promise<{ success: boolean; isNewHighScore: boolean; error?: string }> {
+    const tableName = getTableName(mode);
+    
     try {
       // First, check if this wallet already has an entry
       const { data: existingEntry, error: fetchError } = await supabase
-        .from('leaderboard')
+        .from(tableName)
         .select('id, score, level_reached, time_survived')
         .eq('wallet_address', walletAddress)
         .single();
@@ -62,33 +76,48 @@ export const leaderboardAPI = {
 
       // Case 1: No existing entry - INSERT new entry
       if (!existingEntry) {
-        const { error: insertError } = await supabase.from('leaderboard').insert({
+        const insertData: Record<string, unknown> = {
           wallet_address: walletAddress,
           score: score,
           level_reached: levelReached,
           time_survived: timeSurvived,
-        });
+        };
+
+        // Add strategy info for moltbot mode
+        if (mode === 'moltbot' && strategyInfo) {
+          insertData.strategy_name = strategyInfo.name;
+          insertData.strategy_style = strategyInfo.style;
+        }
+
+        const { error: insertError } = await supabase.from(tableName).insert(insertData);
 
         if (insertError) {
           console.error('Error inserting new score:', insertError);
           return { success: false, isNewHighScore: false, error: insertError.message };
         }
 
-        console.log('✅ New player entry created with score:', score);
+        console.log(`✅ New ${mode} entry created with score:`, score);
         return { success: true, isNewHighScore: true };
       }
 
       // Case 2: Existing entry - check if current score beats high score
       if (score > existingEntry.score) {
-        // Current score is higher - UPDATE the entry
+        const updateData: Record<string, unknown> = {
+          score: score,
+          level_reached: levelReached,
+          time_survived: timeSurvived,
+          updated_at: new Date().toISOString(),
+        };
+
+        // Update strategy info for moltbot mode if it was a winning run
+        if (mode === 'moltbot' && strategyInfo) {
+          updateData.strategy_name = strategyInfo.name;
+          updateData.strategy_style = strategyInfo.style;
+        }
+
         const { error: updateError } = await supabase
-          .from('leaderboard')
-          .update({
-            score: score,
-            level_reached: levelReached,
-            time_survived: timeSurvived,
-            updated_at: new Date().toISOString(),
-          })
+          .from(tableName)
+          .update(updateData)
           .eq('id', existingEntry.id);
 
         if (updateError) {
@@ -96,12 +125,12 @@ export const leaderboardAPI = {
           return { success: false, isNewHighScore: false, error: updateError.message };
         }
 
-        console.log('✅ New high score! Updated from', existingEntry.score, 'to', score);
+        console.log(`✅ New ${mode} high score! Updated from`, existingEntry.score, 'to', score);
         return { success: true, isNewHighScore: true };
       }
 
       // Case 3: Current score <= existing high score - do nothing
-      console.log('ℹ️ Score', score, 'does not beat high score', existingEntry.score, '- not updating');
+      console.log(`ℹ️ ${mode} score`, score, 'does not beat high score', existingEntry.score, '- not updating');
       return { success: true, isNewHighScore: false };
 
     } catch (err) {
@@ -111,103 +140,150 @@ export const leaderboardAPI = {
   },
 
   /**
-   * Get top N entries from leaderboard
+   * Get top 10 entries from leaderboard
+   * Each wallet has only 1 entry (their best score)
    * Sorted by: score DESC, time_survived ASC (lower time wins on ties)
+   * 
+   * @param mode - 'player' for manual play, 'moltbot' for AI-controlled
    */
-  async getTopLeaderboard(limit: number = 10): Promise<LeaderboardEntry[]> {
+  async getTopLeaderboard(limit: number = 10, mode: GameMode = 'player'): Promise<LeaderboardEntry[]> {
+    const functionName = mode === 'moltbot' ? 'get_top_moltbot_leaderboard' : 'get_top_player_leaderboard';
+    
     try {
-      const { data, error } = await supabase.rpc('get_top_leaderboard', {
+      const { data, error } = await supabase.rpc(functionName, {
         entry_limit: limit,
       });
 
       if (error) {
-        console.error('Error fetching leaderboard:', error);
+        console.error(`Error fetching ${mode} leaderboard:`, error);
+        // Fallback to direct query if RPC function doesn't exist
+        return this.getTopLeaderboardFallback(limit, mode);
+      }
+
+      return data || [];
+    } catch (err) {
+      console.error(`Error fetching ${mode} leaderboard:`, err);
+      return [];
+    }
+  },
+
+  /**
+   * Fallback method if RPC functions aren't set up yet
+   */
+  async getTopLeaderboardFallback(limit: number = 10, mode: GameMode = 'player'): Promise<LeaderboardEntry[]> {
+    const tableName = getTableName(mode);
+    
+    try {
+      const { data, error } = await supabase
+        .from(tableName)
+        .select('*')
+        .order('score', { ascending: false })
+        .order('time_survived', { ascending: true })
+        .limit(limit);
+
+      if (error) {
+        console.error(`Error in fallback ${mode} leaderboard:`, error);
         return [];
       }
 
       return data || [];
     } catch (err) {
-      console.error('Error fetching leaderboard:', err);
+      console.error(`Error in fallback ${mode} leaderboard:`, err);
       return [];
     }
   },
 
   /**
    * Get a specific player's best score and their rank
+   * 
+   * @param mode - 'player' for manual play, 'moltbot' for AI-controlled
    */
   async getPlayerBestScore(
-    walletAddress: string
+    walletAddress: string,
+    mode: GameMode = 'player'
   ): Promise<LeaderboardEntry | null> {
+    const functionName = mode === 'moltbot' ? 'get_moltbot_best_score' : 'get_player_best_score';
+    
     try {
-      const { data, error } = await supabase.rpc('get_player_best_score', {
+      const { data, error } = await supabase.rpc(functionName, {
         player_wallet: walletAddress,
       });
 
       if (error) {
-        console.error('Error fetching player score:', error);
-        return null;
+        console.error(`Error fetching ${mode} player score:`, error);
+        // Fallback to direct query
+        return this.getPlayerBestScoreFallback(walletAddress, mode);
       }
 
       return data && data.length > 0 ? data[0] : null;
     } catch (err) {
-      console.error('Error fetching player score:', err);
+      console.error(`Error fetching ${mode} player score:`, err);
       return null;
     }
   },
 
   /**
-   * Get all entries for a specific wallet address
+   * Fallback method if RPC functions aren't set up yet
    */
-  async getPlayerScores(walletAddress: string): Promise<LeaderboardEntry[]> {
+  async getPlayerBestScoreFallback(
+    walletAddress: string,
+    mode: GameMode = 'player'
+  ): Promise<LeaderboardEntry | null> {
+    const tableName = getTableName(mode);
+    
     try {
       const { data, error } = await supabase
-        .from('leaderboard')
+        .from(tableName)
         .select('*')
         .eq('wallet_address', walletAddress)
-        .order('score', { ascending: false })
-        .order('time_survived', { ascending: true });
+        .single();
 
       if (error) {
-        console.error('Error fetching player scores:', error);
-        return [];
+        if (error.code === 'PGRST116') return null; // No entry found
+        console.error(`Error in fallback ${mode} player score:`, error);
+        return null;
       }
 
-      return data || [];
+      return data || null;
     } catch (err) {
-      console.error('Error fetching player scores:', err);
-      return [];
+      console.error(`Error in fallback ${mode} player score:`, err);
+      return null;
     }
   },
 
   /**
    * Get leaderboard statistics
+   * 
+   * @param mode - 'player' for manual play, 'moltbot' for AI-controlled
    */
-  async getStats(): Promise<{
-    totalGames: number;
+  async getStats(mode: GameMode = 'player'): Promise<{
+    totalPlayers: number;
     highestScore: number;
     averageScore: number;
   }> {
+    const tableName = getTableName(mode);
+    
     try {
       const { data, error } = await supabase
-        .from('leaderboard')
+        .from(tableName)
         .select('score');
 
       if (error || !data) {
-        return { totalGames: 0, highestScore: 0, averageScore: 0 };
+        return { totalPlayers: 0, highestScore: 0, averageScore: 0 };
       }
 
       const scores = data.map((entry) => entry.score);
-      const totalGames = scores.length;
+      const totalPlayers = scores.length;
       const highestScore = Math.max(...scores, 0);
       const averageScore =
-        totalGames > 0
-          ? scores.reduce((a, b) => a + b, 0) / totalGames
+        totalPlayers > 0
+          ? scores.reduce((a, b) => a + b, 0) / totalPlayers
           : 0;
 
-      return { totalGames, highestScore, averageScore: Math.round(averageScore) };
+      return { totalPlayers, highestScore, averageScore: Math.round(averageScore) };
     } catch (err) {
-      console.error('Error fetching stats:', err);
-      return { totalGames: 0, highestScore: 0, averageScore: 0 };
+      console.error(`Error fetching ${mode} stats:`, err);
+      return { totalPlayers: 0, highestScore: 0, averageScore: 0 };
     }
   },
 };
